@@ -778,6 +778,59 @@ describe('clicks on board items and the feedback backlog', () => {
           .status,
       ).toBe(400);
     expect(sent.length).toBe(2);
+    const prog = await write('/api/board/saug/action', d, {
+      item: 'prog:v50',
+      action: 'program',
+      program: {
+        id: 'kochen',
+        name: ' Nach\ndem Kochen ',
+        mode: 'saugen',
+        power: 'stark',
+        passes: 2,
+        rooms: ['8', '1'],
+        extra: 1,
+      },
+    });
+    expect(prog.status).toBe(200);
+    expect(sent.pop()).toEqual({
+      board: 'saug',
+      item: 'prog:v50',
+      action: 'program',
+      program: {
+        id: 'kochen',
+        name: 'Nach dem Kochen',
+        mode: 'saugen',
+        power: 'stark',
+        passes: 2,
+        rooms: ['8', '1'],
+      },
+    });
+    await write('/api/board/saug/action', d, {
+      item: 'prog:v50',
+      action: 'program',
+      program: { reset: 'kochen' },
+    });
+    expect(sent.pop()).toMatchObject({ program: { reset: 'kochen' } });
+    const good = { id: 'k', name: 'K', mode: 'saugen', power: 'normal', passes: 1 };
+    for (const program of [
+      undefined,
+      { reset: 'A B' },
+      { ...good, id: 'A B' },
+      { ...good, name: '' },
+      { ...good, mode: 'Saugen!' },
+      { ...good, power: 1 },
+      { ...good, passes: 0 },
+      { ...good, passes: 1.5 },
+      { ...good, passes: 4 },
+      { ...good, rooms: [] },
+      { ...good, rooms: [8] },
+      { ...good, rooms: ['x'] },
+    ])
+      expect(
+        (await write('/api/board/saug/action', d, { item: 'prog:v50', action: 'program', program }))
+          .status,
+      ).toBe(400);
+    expect(sent.length).toBe(2);
   });
 
   it('keeps feedback in a local file: add, list, mark done', async () => {

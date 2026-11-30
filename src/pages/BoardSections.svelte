@@ -250,6 +250,15 @@
         <BoardZones board={id} zones={s} onchanged={() => onchanged?.()} />
       {/await}
     </Card>
+  {:else if s.type === 'programs'}
+    <Card title={s.title} icon="lookCircle" color="var(--battery)" note={s.note} info={s.info}>
+      <!-- loaded only where a board has programs (first-page budget) -->
+      {#await import('../components/BoardPrograms.svelte')}
+        <p class="muted-note" role="status">{t('state.loading')}</p>
+      {:then { default: BoardPrograms }}
+        <BoardPrograms board={id} progs={s} onchanged={() => onchanged?.()} />
+      {/await}
+    </Card>
   {:else if s.type === 'sketch'}
     <Card title={s.title || ''} icon="home" color="var(--climate)" note={s.note} info={s.info}>
       <!-- loaded only where a board has a sketch (first-page budget) -->

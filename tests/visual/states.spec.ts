@@ -711,3 +711,70 @@ test('robot areas: draw a rectangle on the plan, name it, save', async ({ page }
     zone: { name: 'Vor dem Sofa', rects: [[1.5, 1.5, 4.5, 3.5]], mode: 'saugen', replace: 'sofa' },
   });
 });
+
+test('robot programs: open one, change mode, power, passes and rooms, save', async ({
+  page,
+}, info) => {
+  await influxMode(page, synthetic);
+  await page.route('**/api/health', (r) =>
+    r.fulfill(
+      json({
+        ok: true,
+        source: 'live',
+        backends: ['influx'],
+        timeZone: 'Europe/Berlin',
+        boards: [{ id: 'saug', title: 'Saugroboter', icon: 'robot', actions: true }],
+      }),
+    ),
+  );
+  // made with the module itself (python3 -m tests.boards in modules/)
+  await page.route('**/api/board/saug', (r) =>
+    r.fulfill(
+      json(JSON.parse(readFileSync('tests/visual/fixtures/boards/saugroboter.json', 'utf8'))),
+    ),
+  );
+  const sent: unknown[] = [];
+  await page.route('**/api/board/saug/action', (r) => {
+    sent.push(r.request().postDataJSON());
+    return r.fulfill(json({ ok: true, text: '„Nach dem Kochen“ gespeichert' }));
+  });
+  await page.goto('/?lang=de#/b/saug');
+  const row = page.getByRole('button', { name: 'Nach dem Kochen ändern' });
+  await expect(row).toBeVisible();
+  await row.click();
+  await expect(page.getByLabel('Name')).toHaveValue('Nach dem Kochen');
+  await expect(page.getByRole('radio', { name: 'Saugen + Wischen' })).toBeChecked();
+  await expect(page.getByRole('radio', { name: 'Stark' })).toBeChecked();
+  await page.getByRole('radio', { name: 'Wischen', exact: true }).click();
+  await page.getByRole('radio', { name: 'Max' }).click();
+  await page.getByRole('radio', { name: '2×' }).click();
+  await page.getByRole('button', { name: 'Flur', exact: true }).click();
+  await page.getByRole('button', { name: 'Essen', exact: true }).click();
+  await page.getByRole('group', { name: 'Räume' }).scrollIntoViewIfNeeded();
+  await page.screenshot({
+    path: `screenshots/saugroboter-programm-${info.project.name}.png`,
+    fullPage: true,
+  });
+  await page.getByRole('button', { name: 'Speichern' }).click();
+  await expect(page.getByText('„Nach dem Kochen“ gespeichert')).toBeVisible();
+  expect(sent).toEqual([
+    {
+      item: 'prog:v50',
+      action: 'program',
+      program: {
+        id: 'kochen',
+        name: 'Nach dem Kochen',
+        mode: 'wischen',
+        power: 'max',
+        passes: 2,
+        rooms: ['1', '8'],
+      },
+    },
+  ]);
+  // without a room nothing can be saved
+  await row.click();
+  await page.getByRole('button', { name: 'Essen', exact: true }).click();
+  await page.getByRole('button', { name: 'Küche', exact: true }).click();
+  await expect(page.getByText('Mindestens einen Raum wählen.')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Speichern' })).toBeDisabled();
+});

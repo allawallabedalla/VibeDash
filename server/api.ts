@@ -334,6 +334,7 @@ export const BOARD_ACTIONS = [
   'snooze',
   'choose',
   'zone',
+  'program',
 ] as const;
 export type BoardAction = (typeof BOARD_ACTIONS)[number];
 export interface BoardActionRequest {
@@ -346,7 +347,12 @@ export interface BoardActionRequest {
   value?: string;
   /** "zone": a new area drawn in a "zones" section, or the id of one to remove */
   zone?: BoardZoneInput;
+  /** "program": how one action of a "programs" section cleans, or the id of one to reset */
+  program?: BoardProgramInput;
 }
+export type BoardProgramInput =
+  | { id: string; name: string; mode: string; power: string; passes: number; rooms?: string[] }
+  | { reset: string };
 type Rect = [number, number, number, number];
 export type BoardZoneInput =
   { name: string; rects: Rect[]; mode?: string; replace?: string } | { remove: string };
@@ -385,6 +391,35 @@ function zoneInput(v: unknown): BoardZoneInput | null {
   };
 }
 
+const WORD = /^[a-z0-9_-]{1,32}$/;
+/**
+ * What a "programs" section may send: the action id, a name, mode and power words, 1–3 passes and up to
+ * 20 room ids – or an id to reset. The house service checks the words against its own lists.
+ */
+function programInput(v: unknown): BoardProgramInput | null {
+  if (!isObjRec(v)) return null;
+  if ('reset' in v)
+    return typeof v.reset === 'string' && WORD.test(v.reset) ? { reset: v.reset } : null;
+  const name = cleanText(v.name, 24);
+  const { id, mode, power, passes, rooms } = v;
+  if (typeof id !== 'string' || !WORD.test(id) || !name) return null;
+  if (typeof mode !== 'string' || !WORD.test(mode)) return null;
+  if (typeof power !== 'string' || !WORD.test(power)) return null;
+  if (typeof passes !== 'number' || !Number.isInteger(passes) || passes < 1 || passes > 3)
+    return null;
+  if (
+    rooms !== undefined &&
+    !(
+      Array.isArray(rooms) &&
+      rooms.length >= 1 &&
+      rooms.length <= 20 &&
+      rooms.every((r) => typeof r === 'string' && /^[0-9]{1,4}$/.test(r))
+    )
+  )
+    return null;
+  return { id, name, mode, power, passes, ...(rooms ? { rooms: rooms as string[] } : {}) };
+}
+
 /** Simple brake against a stuck button or a loop: at most 30 writes a minute. */
 const writes: number[] = [];
 function tooMany(now: number): boolean {
@@ -418,6 +453,8 @@ async function handleBoardAction(id: string, deps: ApiDeps, req: RequestInfo): P
   if (action === 'choose' && !value) return json(400, { error: 'value_required' });
   const zone = action === 'zone' ? zoneInput(body.zone) : null;
   if (action === 'zone' && !zone) return json(400, { error: 'zone_required' });
+  const program = action === 'program' ? programInput(body.program) : null;
+  if (action === 'program' && !program) return json(400, { error: 'program_required' });
   if (tooMany(deps.now())) return json(429, { error: 'too_many' });
   try {
     const r = await deps.boardAction(b, {
@@ -428,6 +465,7 @@ async function handleBoardAction(id: string, deps: ApiDeps, req: RequestInfo): P
       ...(date ? { date } : {}),
       ...(value ? { value } : {}),
       ...(zone ? { zone } : {}),
+      ...(program ? { program } : {}),
     });
     // the board shows the change on the next look
     deps.cache?.delete(`board|${b.id}`);

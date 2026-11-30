@@ -814,3 +814,87 @@ describe('sketch section', () => {
     expect(sk({ panels: [] })).toEqual([]);
   });
 });
+
+describe('program sections (programs)', () => {
+  const base = {
+    type: 'programs',
+    title: 'Programme',
+    id: 'prog:v50',
+    modes: [
+      { value: 'saugen', label: 'Saugen' },
+      { value: 'wischen', label: 'Wischen' },
+      { value: 'saugen', label: 'doppelt' },
+    ],
+    powers: [
+      { value: 'roboter', label: 'Wie am Roboter' },
+      { value: 'stark', label: 'Stark' },
+    ],
+    passes: 3,
+    rooms: [
+      { value: '1', label: 'Flur' },
+      { value: '8', label: 'Küche' },
+    ],
+  };
+  const pr = (extra: Record<string, unknown>) =>
+    sanitizeBoard({ updated: 1, sections: [{ ...base, ...extra }] })!.sections[0];
+
+  it('keeps programs with known words and only offered rooms', () => {
+    const s = pr({
+      programs: [
+        {
+          id: 'kochen',
+          name: 'Kochen',
+          summary: 'Saugen · stark · 2×',
+          mode: 'saugen',
+          power: 'stark',
+          passes: 2,
+          rooms: ['8', '99'],
+          changed: true,
+        },
+        {
+          id: 'eg',
+          name: 'EG',
+          mode: 'turbo',
+          power: 'x',
+          passes: 7,
+          rooms: ['1', '8'],
+          all: true,
+        },
+        { id: 'kochen', name: 'doppelt' },
+        { id: 'A B', name: 'kaputt' },
+      ],
+    });
+    expect(s).toMatchObject({ type: 'programs', id: 'prog:v50', passes: 3 });
+    if (s?.type !== 'programs') throw new Error('type');
+    expect(s.modes.map((m) => m.value)).toEqual(['saugen', 'wischen']);
+    expect(s.programs).toEqual([
+      {
+        id: 'kochen',
+        name: 'Kochen',
+        summary: 'Saugen · stark · 2×',
+        mode: 'saugen',
+        power: 'stark',
+        passes: 2,
+        rooms: ['8'],
+        changed: true,
+      },
+      {
+        id: 'eg',
+        name: 'EG',
+        summary: '',
+        mode: null,
+        power: 'roboter',
+        passes: 1,
+        rooms: ['1', '8'],
+        all: true,
+      },
+    ]);
+  });
+
+  it('drops a section without id, modes or programs', () => {
+    const p = [{ id: 'a', name: 'A', mode: 'saugen', power: 'stark', passes: 1 }];
+    expect(pr({ programs: p, id: 'nope' })).toBeUndefined();
+    expect(pr({ programs: p, modes: [] })).toBeUndefined();
+    expect(pr({ programs: [] })).toBeUndefined();
+  });
+});

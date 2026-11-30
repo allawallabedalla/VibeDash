@@ -125,10 +125,19 @@ class TestAktionen(unittest.TestCase):
         self.cfg = {
             "influx": {"db": "haus"},
             "aktionen": [
-                {"id": "kochen", "name": "Nach dem Kochen", "sub": "Küche + Essen", "geraet": "V50", "raeume": [5, 8]},
+                {
+                    "id": "kochen",
+                    "name": "Nach dem Kochen",
+                    "sub": "Küche + Essen",
+                    "geraet": "V50",
+                    "raeume": [5, 8],
+                    "modus": "saugen_wischen",
+                    "staerke": "stark",
+                },
                 {"id": "bad", "name": "Bad OG", "geraet": "E20", "raeume": [2]},
-                {"id": "kz", "name": "Nur Küche", "geraet": "V50", "zonen": ["kueche", "x"]},
+                {"id": "kz", "name": "Nur Küche", "geraet": "V50", "zonen": ["kueche", "x"], "modus": "saugen"},
             ],
+            "raeume": {"V50": {"1": "Flur", "5": "Essen", "8": "Küche"}},
             "zonen": {"kueche": {"name": "Küche", "geschoss": "EG", "rechteck_m": [3, 5, 5, 9]}},
         }
 
@@ -330,3 +339,167 @@ class TestBereiche(unittest.TestCase):
     def test_no_plan_no_drawing(self):
         del self.cfg["grundriss"]
         self.assertFalse([s for s in self.secs() if s["type"] == "zones"])
+
+
+class TestProgramme(unittest.TestCase):
+    """Changing how an action cleans: mode, power, passes, rooms, name – and back to the config's version."""
+
+    def setUp(self):
+        self.base = os.path.join(os.path.dirname(__file__), "_saug_prog")
+        os.makedirs(self.base, exist_ok=True)
+        self.cfg = {
+            "influx": {"db": "haus"},
+            "raeume": {"V50": {"1": "Bad", "2": "Flur", "4": "Balkon (nicht nutzen)", "8": "Küche"}},
+            "aktionen": [
+                {
+                    "id": "kochen",
+                    "name": "Nach dem Kochen",
+                    "sub": "Küche saugen und wischen",
+                    "geraet": "V50",
+                    "raeume": [8],
+                    "modus": "saugen_wischen",
+                    "staerke": "stark",
+                },
+                {
+                    "id": "eg",
+                    "name": "EG komplett",
+                    "sub": "alle Räume saugen",
+                    "geraet": "V50",
+                    "raeume": "alle",
+                    "modus": "saugen",
+                },
+                {"id": "kz", "name": "Nur Küche", "geraet": "V50", "zonen": ["kueche"], "modus": "saugen"},
+                {"id": "bad", "name": "Bad OG", "geraet": "E20", "raeume": [2]},
+            ],
+            "zonen": {"kueche": {"name": "Küche", "geschoss": "EG", "rechteck_m": [3, 5, 5, 9]}},
+        }
+
+    def tearDown(self):
+        shutil.rmtree(self.base, ignore_errors=True)
+
+    def mod(self):
+        return Module(self.cfg, lambda p: os.path.join(self.base, p), lambda u, t=20: {"results": [{}]}, lambda: NOW)
+
+    def progs(self, robot="V50"):
+        s = next(s for s in self.mod().board()["sections"] if s["type"] == "programs" and s["title"].endswith(robot))
+        return s, {p["id"]: p for p in s["programs"]}
+
+    def send(self, robot="v50", **p):
+        return self.mod().action({"item": f"prog:{robot}", "action": "program", "program": p})
+
+    def merged(self):
+        from vibedash_modules.saugroboter import aktionen
+
+        cfg = aktionen.merged(self.cfg, lambda p: os.path.join(self.base, p))
+        return {a["id"]: a for a in cfg["aktionen"]}
+
+    def test_section(self):
+        s, p = self.progs()
+        self.assertEqual((s["id"], s["title"]), ("prog:v50", "Programme V50"))
+        self.assertEqual([r["value"] for r in s["rooms"]], ["1", "2", "8"])  # "nicht nutzen" left out
+        self.assertEqual([x["value"] for x in s["powers"]], ["roboter", "leise", "normal", "stark", "max"])
+        self.assertEqual(
+            p["kochen"],
+            {
+                "id": "kochen",
+                "name": "Nach dem Kochen",
+                "summary": "Saugen und wischen · stark · 1×",
+                "mode": "saugen_wischen",
+                "power": "stark",
+                "passes": 1,
+                "rooms": ["8"],
+            },
+        )
+        self.assertEqual((p["eg"]["rooms"], p["eg"]["all"]), (["1", "2", "8"], True))
+        self.assertNotIn("rooms", p["kz"])
+        _, e20 = self.progs("E20")
+        self.assertEqual((e20["bad"]["mode"], e20["bad"]["power"]), (None, "roboter"))
+        self.assertNotIn("rooms", e20["bad"])  # no room names for this robot
+
+    def test_change_and_reset(self):
+        st, body = self.send(id="kochen", name="Kochen", mode="saugen", power="max", passes=2, rooms=["8", "1"])
+        self.assertEqual(st, 200, body)
+        a = self.merged()["kochen"]
+        self.assertEqual(
+            (a["name"], a["modus"], a["staerke"], a["durchgaenge"], a["raeume"], a["sub"]),
+            ("Kochen", "saugen", "max", 2, [1, 8], "Bad/Küche saugen"),
+        )
+        _, p = self.progs()
+        self.assertTrue(p["kochen"]["changed"])
+        self.assertEqual(p["kochen"]["summary"], "Saugen · maximal · 2×")
+        c = next(s for s in self.mod().board()["sections"] if s.get("title") == "Räume V50")
+        self.assertEqual(c["options"][0]["label"], "Kochen")
+        # only mode and power: the button text keeps its rooms, swaps the mode words
+        self.send(id="kochen", name="Nach dem Kochen", mode="wischen", power="roboter", passes=1, rooms=["8"])
+        a = self.merged()["kochen"]
+        self.assertEqual((a["sub"], a.get("staerke")), ("Küche wischen", None))
+        st, _ = self.send(reset="kochen")
+        self.assertEqual(st, 200)
+        self.assertEqual(self.merged()["kochen"]["staerke"], "stark")
+        self.assertNotIn("changed", self.progs()[1]["kochen"])
+
+    def test_all_rooms_stay_all(self):
+        self.send(id="eg", name="EG komplett", mode="saugen_wischen", power="normal", passes=1, rooms=["1", "2", "8"])
+        self.assertEqual(self.merged()["eg"]["raeume"], "alle")
+        self.send(id="eg", name="EG komplett", mode="saugen", power="normal", passes=1, rooms=["2", "8"])
+        a = self.merged()["eg"]
+        self.assertEqual((a["raeume"], a["sub"]), ([2, 8], "Flur/Küche saugen"))
+
+    def test_zone_program(self):
+        st, _ = self.send(id="kz", name="Nur Küche", mode="saugen_wischen", power="leise", passes=3)
+        self.assertEqual(st, 200)
+        a = self.merged()["kz"]
+        self.assertEqual(
+            (a["modus"], a["staerke"], a["durchgaenge"], a["zonen"]), ("saugen_wischen", "leise", 3, ["kueche"])
+        )
+
+    def test_drawn_area_keeps_its_file(self):
+        with open(os.path.join(self.base, "saugroboter_bereiche.json"), "w", encoding="utf-8") as f:
+            json.dump(
+                {
+                    "bereiche": [
+                        {
+                            "id": "ecke",
+                            "name": "Ecke",
+                            "geraet": "V50",
+                            "geschoss": "EG",
+                            "rechtecke_m": [[1, 1, 2, 2]],
+                            "modus": "saugen",
+                        }
+                    ]
+                },
+                f,
+            )
+        _, p = self.progs()
+        self.assertTrue(p["b-ecke"]["own"])
+        st, _ = self.send(id="b-ecke", name="Ecke", mode="wischen", power="stark", passes=2)
+        self.assertEqual(st, 200)
+        with open(os.path.join(self.base, "saugroboter_bereiche.json"), encoding="utf-8") as f:
+            b = json.load(f)["bereiche"][0]
+        self.assertEqual(
+            (b["modus"], b["staerke"], b["durchgaenge"], b["rechtecke_m"]), ("wischen", "stark", 2, [[1, 1, 2, 2]])
+        )
+        a = self.merged()["b-ecke"]
+        self.assertEqual((a["modus"], a["staerke"], a["durchgaenge"]), ("wischen", "stark", 2))
+        self.assertEqual(self.send(reset="b-ecke")[0], 400)
+        self.assertFalse(os.path.exists(os.path.join(self.base, "saugroboter_programme.json")))
+
+    def test_rejects(self):
+        ok = {"id": "kochen", "name": "K", "mode": "saugen", "power": "normal", "passes": 1}
+        for change, text in (
+            ({"name": ""}, "Name"),
+            ({"mode": "erst_saugen"}, "Wie putzen"),
+            ({"power": "turbo"}, "Saugstärke"),
+            ({"passes": 4}, "Durchgänge"),
+            ({"passes": True}, "Durchgänge"),
+            ({"rooms": []}, "Raum"),
+            ({"rooms": ["4"]}, "Raum"),  # "nicht nutzen"
+            ({"rooms": [8]}, "Raum"),
+        ):
+            st, body = self.send(**{**ok, **change})
+            self.assertEqual(st, 400, change)
+            self.assertIn(text, body["text"], change)
+        self.assertEqual(self.send(**{**ok, "id": "nix"})[0], 404)
+        self.assertEqual(self.send(robot="xyz", **ok)[0], 404)
+        self.assertEqual(self.send(**{**ok, "id": "pause"})[0], 404)
+        self.assertFalse(os.path.exists(os.path.join(self.base, "saugroboter_programme.json")))
