@@ -19,6 +19,11 @@ Config:
             {"nr", "id", "geraet", "zeit" (ms)}
   stand     file the house writes after sending, default "saugroboter_stand.json":
             {"nr", "id", "ok", "text", "zeit" (ms)}
+  programme file with the changes made in VibeDash to the actions of the config, default
+            "saugroboter_programme.json": {"programme": [{geraet, id, name, modus, staerke?, durchgaenge,
+            raeume?}]} – each entry replaces those fields of the action with the same robot and id (the house reads
+            the same file); "Grundeinstellung" removes the entry. Drawn areas keep their settings in "bereiche".
+  raeume    {robot: {segment id: name}} – the rooms a program may be set to (names with "nicht nutzen" left out)
 """
 
 from __future__ import annotations
@@ -43,6 +48,10 @@ MAX_OWN = 20  # drawn areas per robot
 MAX_RECTS = 5  # rectangles in one area (one zone-cleaning command)
 MIN_SIDE_M, MAX_AREA_M2, RAND_M = 0.3, 60.0, 0.2
 NAME_OK = re.compile(r"^[^\x00-\x1f\x7f]{1,24}$")
+PROG_ITEM = re.compile(r"^prog:([a-z0-9_-]{1,32})$")
+POWERS = (("roboter", "Wie am Roboter"), ("leise", "Leise"), ("normal", "Normal"), ("stark", "Stark"), ("max", "Max"))
+POWER_SUB = {"leise": "leise", "normal": "normal", "stark": "stark", "max": "maximal"}
+MAX_PASSES = 3
 
 
 def _load(p: str) -> dict:
@@ -89,7 +98,8 @@ def rects_of(b: dict) -> list:
 
 
 def merged(cfg: dict, path) -> dict:
-    """Config plus the drawn areas, each one as zone "b-<id>" and action "b-<id>"."""
+    """Config with the program changes, plus the drawn areas, each one as zone "b-<id>" and action "b-<id>"."""
+    cfg = with_programs(cfg, path)
     own = own_areas(cfg, path)
     if not own:
         return cfg
@@ -109,6 +119,8 @@ def merged(cfg: dict, path) -> dict:
                 "geraet": b["geraet"],
                 "zonen": zids,
                 "modus": mode,
+                **({"staerke": b["staerke"]} if b.get("staerke") in POWER_SUB else {}),
+                **({"durchgaenge": b["durchgaenge"]} if _passes(b.get("durchgaenge")) else {}),
             }
         )
     return {**cfg, "zonen": zonen, "aktionen": acts}
@@ -198,7 +210,7 @@ def sections(cfg: dict, path, tz, now_ms: int) -> list:
                 },
             }
         )
-    return out + zone_sections(cfg, path)
+    return out + program_sections(cfg, path) + zone_sections(cfg, path)
 
 
 def choose(cfg: dict, path, item: str, value, now_ms: int) -> tuple[int, dict]:
@@ -369,3 +381,229 @@ def zone(cfg: dict, path, item: str, z, now_ms: int) -> tuple[int, dict]:
     )
     _write(p, {**data, "bereiche": alle})
     return 200, {"ok": True, "text": f"Bereich „{name}“ gespeichert"}
+
+
+# ── programs: change mode, power, passes, rooms of an action ─────────────────
+
+
+def _passes(v) -> int | None:
+    return v if isinstance(v, int) and not isinstance(v, bool) and 1 <= v <= MAX_PASSES else None
+
+
+def room_options(cfg: dict, robot: str) -> list:
+    """-> [(segment id as text, name)] a program of this robot may use."""
+    raw = (cfg.get("raeume") or {}).get(robot)
+    if not isinstance(raw, dict):
+        return []
+    return [
+        (str(k), str(v)[:24])
+        for k, v in raw.items()
+        if str(k).isdigit() and isinstance(v, str) and "nicht nutzen" not in v.lower()
+    ]
+
+
+def _program_file(cfg: dict, path) -> str:
+    return path(cfg.get("programme") or "saugroboter_programme.json")
+
+
+def _changes(cfg: dict, path) -> list:
+    raw = _load(_program_file(cfg, path)).get("programme")
+    return [c for c in raw or [] if isinstance(c, dict) and c.get("id") and c.get("geraet")]
+
+
+def _resub(sub: str, old, new: str) -> str:
+    """The button text with the new mode: the old mode words at the end are swapped, else the new ones added."""
+    sub = str(sub or "")
+    if old in MODE_SUB and sub.endswith(MODE_SUB[old]):
+        return sub[: -len(MODE_SUB[old])] + MODE_SUB[new]
+    if sub.endswith(MODE_SUB[new]):
+        return sub
+    return f"{sub} · {MODE_SUB[new]}" if sub else MODE_SUB[new]
+
+
+def with_programs(cfg: dict, path) -> dict:
+    """The actions of the config with the changes from the program file (same rule in the house service)."""
+    changes = {(c["geraet"], c["id"]): c for c in _changes(cfg, path)}
+    if not changes:
+        return cfg
+    acts = []
+    for a in cfg.get("aktionen") or []:
+        c = changes.get((a.get("geraet"), a.get("id"))) if isinstance(a, dict) else None
+        if not c:
+            acts.append(a)
+            continue
+        b = {**a, "geaendert": True}
+        if NAME_OK.match(str(c.get("name") or "")):
+            b["name"] = c["name"]
+        rooms_changed = False
+        if "raeume" in a and (c.get("raeume") == "alle" or isinstance(c.get("raeume"), list)):
+            r = c["raeume"]
+            if r == "alle" or (r and all(isinstance(x, int) and not isinstance(x, bool) for x in r)):
+                rooms_changed = r != a.get("raeume")
+                b["raeume"] = r
+        mode = c.get("modus") if c.get("modus") in MODE_SUB else None
+        if mode:
+            b["modus"] = mode
+        if c.get("staerke") in POWER_SUB:
+            b["staerke"] = c["staerke"]
+        else:
+            b.pop("staerke", None)
+        if _passes(c.get("durchgaenge")):
+            b["durchgaenge"] = c["durchgaenge"]
+        if rooms_changed:
+            names = dict(room_options(cfg, str(a.get("geraet"))))
+            r = b["raeume"]
+            where = "alle Räume" if r == "alle" else "/".join(names.get(str(x), str(x)) for x in r)
+            b["sub"] = f"{where} {MODE_SUB[mode or 'saugen']}"
+        elif mode and (a.get("sub") or "zonen" not in a):
+            b["sub"] = _resub(a.get("sub"), a.get("modus"), mode)
+        acts.append(b)
+    return {**cfg, "aktionen": acts}
+
+
+def _summary(a: dict) -> str:
+    mode = MODE_SUB.get(a.get("modus"), "Modus wie am Roboter")
+    parts = [mode[:1].upper() + mode[1:]]
+    parts.append(POWER_SUB.get(a.get("staerke"), "Stärke wie am Roboter"))
+    if a.get("raeume") != "alle":
+        parts.append(f"{_passes(a.get('durchgaenge')) or 1}×")
+    return " · ".join(parts)
+
+
+def program_sections(cfg: dict, path) -> list:
+    """Per robot: its actions, each one can be changed (mode, power, passes, rooms; name)."""
+    out = []
+    for robot, opts in actions(cfg).items():
+        mine = {str(a["id"]): a for a in cfg.get("aktionen") or [] if isinstance(a, dict) and a.get("geraet") == robot}
+        rooms = room_options(cfg, robot)
+        progs = []
+        for value, _, _, _ in opts:
+            a = mine.get(value)
+            if not a:
+                continue
+            r = a.get("raeume")
+            p = {
+                "id": value,
+                "name": str(a.get("name"))[:24],
+                "summary": _summary(a),
+                "mode": a.get("modus") if a.get("modus") in MODE_SUB else None,
+                "power": a.get("staerke") if a.get("staerke") in POWER_SUB else "roboter",
+                "passes": _passes(a.get("durchgaenge")) or 1,
+            }
+            if rooms and "raeume" in a:
+                p["rooms"] = [v for v, _ in rooms] if r == "alle" else [str(x) for x in r or []]
+                if r == "alle":
+                    p["all"] = True
+            if value.startswith("b-"):
+                p["own"] = True
+            elif a.get("geaendert"):
+                p["changed"] = True
+            progs.append(p)
+        if not progs:
+            continue
+        out.append(
+            {
+                "type": "programs",
+                "title": f"Programme {robot}",
+                "id": f"prog:{_key(robot)}",
+                "programs": progs,
+                "modes": [{"value": v, "label": lb} for v, lb in MODES],
+                "powers": [{"value": v, "label": lb} for v, lb in POWERS],
+                "passes": MAX_PASSES,
+                "rooms": [{"value": v, "label": lb} for v, lb in rooms],
+                "note": "Antippen zum Ändern – gilt ab dem nächsten Start.",
+                "info": {
+                    "what": "Wie jedes Programm putzt: Modus, Saugstärke, Durchgänge und bei Raum-Programmen die "
+                    "Räume. „Wie am Roboter“ nimmt die Einstellung, die gerade am Roboter gilt. Durchgänge gibt es "
+                    "nicht, wenn alle Räume gewählt sind (dann putzt der Roboter seine ganze Karte einmal). "
+                    "„Grundeinstellung“ holt die eingerichtete Fassung zurück.",
+                    "source": "Gespeichert beim Haus-Dienst, der beim nächsten Start diese Werte an den Roboter "
+                    "schickt. Auf dem Roboter wird nichts gespeichert.",
+                },
+            }
+        )
+    return out
+
+
+def program(cfg: dict, path, item: str, p, now_ms: int) -> tuple[int, dict]:
+    """{id, name, mode, power, passes, rooms?} changes one action, {reset: id} brings back the config's one."""
+    m = PROG_ITEM.match(str(item or ""))
+    full = merged(cfg, path)
+    robot = next((r for r in actions(full) if m and _key(r) == m.group(1)), None)
+    if robot is None or not isinstance(p, dict):
+        return 404, {"ok": False, "text": "kein Programm"}
+    pid = p.get("reset") if "reset" in p else p.get("id")
+    a = next((x for x in full.get("aktionen") or [] if x.get("geraet") == robot and x.get("id") == pid), None)
+    if a is None:
+        return 404, {"ok": False, "text": "Programm nicht gefunden"}
+    f = _program_file(cfg, path)
+    data = _load(f)
+    keep = [
+        c
+        for c in data.get("programme") or []
+        if not (isinstance(c, dict) and (c.get("geraet"), c.get("id")) == (robot, pid))
+    ]
+    if "reset" in p:
+        if str(pid).startswith("b-"):
+            return 400, {"ok": False, "text": "Gezeichnete Bereiche haben keine Grundeinstellung"}
+        _write(f, {**data, "programme": keep})
+        return 200, {"ok": True, "text": f"„{a['name']}“ wieder wie eingerichtet"}
+    name = str(p.get("name") or "").strip()
+    mode, power, passes = p.get("mode"), p.get("power"), _passes(p.get("passes"))
+    if not NAME_OK.match(name):
+        return 400, {"ok": False, "text": "Name fehlt (höchstens 24 Zeichen)"}
+    if mode not in MODE_SUB:
+        return 400, {"ok": False, "text": "Wie putzen fehlt"}
+    if power not in POWER_SUB and power != "roboter":
+        return 400, {"ok": False, "text": "unbekannte Saugstärke"}
+    if passes is None:
+        return 400, {"ok": False, "text": f"Durchgänge 1 bis {MAX_PASSES}"}
+    rooms = None
+    orig = next(
+        (
+            x
+            for x in cfg.get("aktionen") or []
+            if isinstance(x, dict) and x.get("geraet") == robot and x.get("id") == pid
+        ),
+        None,
+    )
+    if "raeume" in a and "rooms" in p:
+        allowed = [v for v, _ in room_options(cfg, robot)]
+        got = p.get("rooms")
+        if not (isinstance(got, list) and got and all(isinstance(x, str) and x in allowed for x in got)):
+            return 400, {"ok": False, "text": "mindestens einen Raum wählen"}
+        picked = [v for v in allowed if v in got]
+        all_before = (orig or {}).get("raeume") == "alle"
+        rooms = "alle" if all_before and len(picked) == len(allowed) else [int(v) for v in picked]
+    if str(pid).startswith("b-"):
+        bf = path(cfg.get("bereiche") or "saugroboter_bereiche.json")
+        bd = _load(bf)
+        alle = [b for b in bd.get("bereiche") or [] if isinstance(b, dict)]
+        i = next((i for i, b in enumerate(alle) if b.get("geraet") == robot and f"b-{b.get('id')}" == pid), None)
+        if i is None:
+            return 404, {"ok": False, "text": "Bereich nicht gefunden"}
+        b = {k: v for k, v in alle[i].items() if k != "staerke"}
+        alle[i] = {
+            **b,
+            "name": name,
+            "modus": mode,
+            "durchgaenge": passes,
+            **({"staerke": power} if power in POWER_SUB else {}),
+            "geaendert": now_ms,
+        }
+        _write(bf, {**bd, "bereiche": alle})
+        return 200, {"ok": True, "text": f"„{name}“ gespeichert"}
+    if orig is None:
+        return 404, {"ok": False, "text": "Programm nicht gefunden"}
+    entry = {
+        "geraet": robot,
+        "id": pid,
+        "name": name,
+        "modus": mode,
+        "durchgaenge": passes,
+        **({"staerke": power} if power in POWER_SUB else {}),
+        **({"raeume": rooms} if rooms is not None else {}),
+        "geaendert": now_ms,
+    }
+    _write(f, {**data, "programme": keep + [entry]})
+    return 200, {"ok": True, "text": f"„{name}“ gespeichert"}

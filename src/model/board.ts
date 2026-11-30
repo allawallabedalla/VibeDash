@@ -201,6 +201,7 @@ export type BoardSection =
   | (Base & BoardCalc)
   | (Base & BoardChoice)
   | (Base & BoardZones)
+  | (Base & BoardPrograms)
   | (Base & BoardPair)
   | (Base & BoardChargeTimeline)
   | (Base & BoardPlan)
@@ -260,6 +261,33 @@ export interface BoardZones {
   zones: { id: string; name: string; rects: ZoneRect[]; own?: boolean; mode?: string }[];
   blocked: ZoneRect[];
   modes: { value: string; label: string }[];
+}
+
+/**
+ * Programs of a robot or device (section "programs"): each one can be changed – how it
+ * works (mode), how strong (power), how often (passes) and, where offered, which rooms.
+ * "changed": differs from the house's setup (can be reset); "own": made in VibeDash.
+ */
+export interface BoardPrograms {
+  type: 'programs';
+  id: string;
+  programs: {
+    id: string;
+    name: string;
+    summary: string;
+    mode: string | null;
+    power: string;
+    passes: number;
+    rooms?: string[];
+    all?: boolean;
+    changed?: boolean;
+    own?: boolean;
+  }[];
+  modes: { value: string; label: string }[];
+  powers: { value: string; label: string }[];
+  /** most passes (1 = no choice) */
+  passes: number;
+  rooms: { value: string; label: string }[];
 }
 
 export interface BoardPair {
@@ -717,6 +745,11 @@ export function sanitizeBoard(raw: unknown): Board | null {
         if (c) sections.push({ ...base, ...c });
         break;
       }
+      case 'programs': {
+        const c = sanitizePrograms(s);
+        if (c) sections.push({ ...base, ...c });
+        break;
+      }
       case 'pair': {
         const c = sanitizePair(s);
         if (c) sections.push({ ...base, ...c });
@@ -892,6 +925,7 @@ export function sanitizeCalcResult(raw: unknown): BoardSection[] | null {
             x.type !== 'plan' &&
             x.type !== 'choice' &&
             x.type !== 'zones' &&
+            x.type !== 'programs' &&
             x.type !== 'pair' &&
             x.type !== 'chargetimeline',
         )
@@ -1049,6 +1083,54 @@ function sanitizeZones(s: O): BoardZones | null {
     .map(zoneRect)
     .filter((r): r is ZoneRect => r !== null);
   return { type: 'zones', id, floor, zones, blocked, modes };
+}
+
+/** Value + label lists (unique values, plain words). */
+function wordOptions(v: unknown, max: number): { value: string; label: string }[] {
+  const out: { value: string; label: string }[] = [];
+  for (const m of list(v, max).filter(isObj)) {
+    const value = typeof m.value === 'string' && CHOICE_VALUE.test(m.value) ? m.value : null;
+    if (value && !out.some((x) => x.value === value))
+      out.push({ value, label: text(m.label, 24) || value });
+  }
+  return out;
+}
+
+/** Check a programs section; null without an item id, a mode or a program. */
+function sanitizePrograms(s: O): BoardPrograms | null {
+  const id = typeof s.id === 'string' && ITEM_ID.test(s.id) ? s.id : null;
+  const modes = wordOptions(s.modes, 4);
+  const powers = wordOptions(s.powers, 6);
+  const rooms = wordOptions(s.rooms, 20);
+  if (!id || !modes.length || !powers.length) return null;
+  const most = num(s.passes);
+  const passes = most && Number.isInteger(most) && most >= 1 && most <= 3 ? most : 1;
+  const programs: BoardPrograms['programs'] = [];
+  for (const p of list(s.programs, 30).filter(isObj)) {
+    const pid = typeof p.id === 'string' && CHOICE_VALUE.test(p.id) ? p.id : null;
+    if (!pid || programs.some((x) => x.id === pid)) continue;
+    const n = num(p.passes);
+    const picked = Array.isArray(p.rooms)
+      ? rooms.filter((r) => (p.rooms as unknown[]).includes(r.value)).map((r) => r.value)
+      : null;
+    programs.push({
+      id: pid,
+      name: text(p.name, 24) || pid,
+      summary: text(p.summary, 80),
+      mode: typeof p.mode === 'string' && modes.some((m) => m.value === p.mode) ? p.mode : null,
+      power:
+        typeof p.power === 'string' && powers.some((m) => m.value === p.power)
+          ? p.power
+          : powers[0]!.value,
+      passes: n && Number.isInteger(n) && n >= 1 && n <= passes ? n : 1,
+      ...(picked && rooms.length ? { rooms: picked } : {}),
+      ...(p.all === true ? { all: true } : {}),
+      ...(p.changed === true ? { changed: true } : {}),
+      ...(p.own === true ? { own: true } : {}),
+    });
+  }
+  if (!programs.length) return null;
+  return { type: 'programs', id, programs, modes, powers, passes, rooms };
 }
 
 function sanitizePlan(s: O): Omit<BoardPlan, never> | null {
