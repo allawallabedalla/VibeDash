@@ -270,7 +270,9 @@
           } else if (r.light) r.light.visible = false;
         } else {
           if (r.light) r.light.visible = false;
-          r.mat.color.set(r.kind === 'outside' ? floorCol : (c ?? floorCol));
+          // outside areas (yard, barn, attic) keep their light tint, but show a
+          // colour when they have a reading – as in the 2D plan
+          r.mat.color.set(c ?? floorCol);
           if (c && c.startsWith('rgba')) {
             // valve: rgba → colour + opacity-like strength as emissive glow
             r.mat.color.set(0xff7a45);
@@ -296,8 +298,12 @@
         } else if (r.orb) r.orb.visible = false;
         r.mat.needsUpdate = true;
         // stacked: the floors below are hidden by the ones above – their numbers too
+        // (outside areas – barn, attic, yard – are not covered: they show their number
+        // whenever they have one, also under the roof, where the rooms' numbers go)
         const hidden =
-          (r.kind === 'outside' || (liftTarget < 0.5 && r.base < topBase)) && selected !== r.id;
+          r.kind !== 'outside' &&
+          (roof.visible || (liftTarget < 0.5 && r.base < topBase)) &&
+          selected !== r.id;
         const txt = hidden ? '' : textOf(r.id);
         const el = r.label.element as HTMLDivElement;
         el.textContent = txt;
@@ -392,11 +398,8 @@
       paint,
       setApart: (on) => {
         liftTarget = on ? 1 : 0;
+        if (on) roof.visible = false;
         paint();
-        if (on) {
-          roof.visible = false;
-          labels.domElement.style.display = '';
-        }
         camera.position.copy(homeAt(liftTarget));
         controls.target.copy(centreAt(liftTarget));
         controls.update();
@@ -404,8 +407,7 @@
       },
       setRoof: (on) => {
         roof.visible = on;
-        labels.domElement.style.display = on ? 'none' : '';
-        wake();
+        paint();
       },
       select: () => paint(),
       resetView: () => {
