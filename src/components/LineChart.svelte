@@ -1,7 +1,7 @@
 <script lang="ts">
   /**
    * A small line chart for boards: several lines over time, own colour each,
-   * optionally dashed; gaps stay gaps. The drawing width follows the card, so
+   * optionally dashed; gaps are bridged only by a faint dotted line. The drawing width follows the card, so
    * the text keeps its size on the phone.
    */
   import { num, t, time } from '../i18n/index.svelte';
@@ -93,6 +93,19 @@
       if (open && x[i]! - x[i - 1]! > gapMs) open = false;
       d += `${open ? 'L' : 'M'}${X(x[i]!).toFixed(1)},${Y(v).toFixed(1)}`;
       open = true;
+    });
+    return d;
+  };
+  /** gaps inside a line as a faint dotted bridge – a hint that the course goes on, clearly no
+   * measurement (a solid bridge would fake data, Audit05 N4-04); nothing before the first or after the last */
+  const bridges = (vals: (number | null)[]) => {
+    let d = '';
+    let last: number | null = null;
+    vals.forEach((v, i) => {
+      if (v === null || x[i] === undefined) return;
+      if (last !== null && (i - last > 1 || x[i]! - x[last]! > gapMs))
+        d += `M${X(x[last]!).toFixed(1)},${Y(vals[last]!).toFixed(1)}L${X(x[i]!).toFixed(1)},${Y(v).toFixed(1)}`;
+      last = i;
     });
     return d;
   };
@@ -228,6 +241,9 @@
       >
     {/if}
     {#each lines as l (l.label)}
+      <path class="bridge" d={bridges(l.values)} style:stroke={l.color} />
+    {/each}
+    {#each lines as l (l.label)}
       <path class="ln" class:dashed={l.dashed} d={path(l.values)} style:stroke={l.color} />
     {/each}
     {#if nowX !== null}
@@ -325,6 +341,13 @@
     stroke-width: 2.4;
     stroke-linejoin: round;
     stroke-linecap: round;
+  }
+  .bridge {
+    fill: none;
+    stroke-width: 1.6;
+    stroke-dasharray: 1 5;
+    stroke-linecap: round;
+    opacity: 0.55;
   }
   .ln.dashed {
     stroke-dasharray: 6 5;
