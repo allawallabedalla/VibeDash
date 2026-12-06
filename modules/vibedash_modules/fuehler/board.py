@@ -59,7 +59,10 @@ TEXT = {
     "range_tag": "24 h",
     "range_woche": "7 Tage",
     "range_monat": "30 Tage",
-    "course_note": "Mittel je Viertelstunde (24 h), Stunde (7 Tage) oder 3 Stunden (30 Tage); punktiert = keine Messwerte (z. B. Server aus).",
+    "course_note": (
+        "Mittel je Viertelstunde (24 h), Stunde (7 Tage) oder 3 Stunden (30 Tage); "
+        "punktiert = keine Messwerte (z. B. Server aus)."
+    ),
     "course_what": "Verlauf je Fühler. Jeder Punkt ist das Mittel aller Minutenwerte im Zeitschritt.",
     "table_title": "Letzte 24 Stunden",
     "col_name": "Fühler",
